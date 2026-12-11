@@ -135,7 +135,7 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
 
   <section class="panel">
     <h2>Pozycje</h2>
-    <div class="form-actions" style="margin-bottom:12px"><button class="btn small" id="refresh" type="button">Odśwież ceny krypto</button><span class="msg" id="refresh-msg" aria-live="polite"></span></div>
+    <div class="form-actions" style="margin-bottom:12px"><button class="btn small" id="refresh" type="button">Odśwież ceny</button><span class="msg" id="refresh-msg" aria-live="polite"></span></div>
     <div class="tablewrap">
       <table>
         <thead><tr>
@@ -158,6 +158,8 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
       <label for="f-avg">Średnia cena zakupu (PLN)<input id="f-avg" inputmode="decimal" required placeholder="np. 42,10"></label>
       <label for="f-cur">Cena obecna (PLN)<input id="f-cur" inputmode="decimal" required placeholder="np. 55,30"></label>
       <label for="f-coin" id="coin-wrap" hidden>Identyfikator CoinGecko<input id="f-coin" placeholder="np. bitcoin"></label>
+      <label for="f-sym" id="sym-wrap" hidden>Symbol Stooq<input id="f-sym" placeholder="np. pko.pl, spy.us"></label>
+      <label for="f-ccy" id="ccy-wrap" hidden>Waluta notowania<select id="f-ccy"><option value="PLN">PLN</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="GBX">GBX (pensy)</option></select></label>
       <div class="form-actions">
         <button class="btn" type="submit" id="f-submit">Dodaj</button>
         <button class="btn ghost" type="button" id="f-cancel" hidden>Anuluj</button>
@@ -300,7 +302,7 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
 
   // formularz
   CLASSES.forEach(function(k){$('f-class').insertAdjacentHTML('beforeend','<option>'+k+'</option>');});
-  function toggleCoin(){ $('coin-wrap').hidden=$('f-class').value!=='Krypto'; }
+  function toggleCoin(){ var c=$('f-class').value, st=(c==='Akcje'||c==='ETF'); $('coin-wrap').hidden=c!=='Krypto'; $('sym-wrap').hidden=!st; $('ccy-wrap').hidden=!st; }
   $('f-class').addEventListener('change',toggleCoin);
   function resetForm(){
     editing=null; $('pos-form').reset(); toggleCoin(); $('f-submit').textContent='Dodaj'; $('f-cancel').hidden=true; $('form-title').textContent='Dodaj pozycję';
@@ -309,7 +311,7 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
     e.preventDefault();
     var qty=num($('f-qty').value), avg=num($('f-avg').value), cur=num($('f-cur').value), name=$('f-name').value.trim();
     if(!name||isNaN(qty)||isNaN(avg)||isNaN(cur)||qty<0||avg<0||cur<0) return;
-    var rec={name:name,cls:$('f-class').value,qty:qty,avg:avg,cur:cur,coin:($('f-class').value==='Krypto'?$('f-coin').value.trim().toLowerCase():'')};
+    var rec={name:name,cls:$('f-class').value,qty:qty,avg:avg,cur:cur,coin:($('f-class').value==='Krypto'?$('f-coin').value.trim().toLowerCase():''),sym:(($('f-class').value==='Akcje'||$('f-class').value==='ETF')?$('f-sym').value.trim().toLowerCase():''),ccy:$('f-ccy').value};
     if(editing){state.positions=state.positions.map(function(p){return p.id===editing?Object.assign({id:p.id},rec):p;});}
     else{state.positions.push(Object.assign({id:Date.now()},rec));}
     resetForm(); save(); renderAll();
@@ -321,7 +323,7 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
     if(b.dataset.edit){
       var p=state.positions.filter(function(x){return x.id===+b.dataset.edit;})[0]; if(!p) return;
       editing=p.id; $('f-name').value=p.name; $('f-class').value=p.cls;
-      $('f-qty').value=String(p.qty).replace('.',','); $('f-avg').value=String(p.avg).replace('.',','); $('f-cur').value=String(p.cur).replace('.',','); $('f-coin').value=p.coin||''; toggleCoin();
+      $('f-qty').value=String(p.qty).replace('.',','); $('f-avg').value=String(p.avg).replace('.',','); $('f-cur').value=String(p.cur).replace('.',','); $('f-coin').value=p.coin||''; $('f-sym').value=p.sym||''; $('f-ccy').value=p.ccy||'PLN'; toggleCoin();
       $('f-submit').textContent='Zapisz zmiany'; $('f-cancel').hidden=false; $('form-title').textContent='Edytuj pozycję';
       $('pos-form').scrollIntoView({behavior:'smooth',block:'center'}); $('f-cur').focus();
     }
@@ -354,20 +356,46 @@ textarea{min-height:90px;font-family:var(--font-num);font-size:.8rem;resize:vert
     }catch(e){m.textContent='Nie udało się wczytać. Wklej tekst skopiowany z tej strony.';}
   });
 
-  // odświeżanie cen krypto przez funkcję serwerową /api/prices
+  // odświeżanie cen: krypto (/api/prices) oraz akcje i ETF-y (/api/stocks)
+  var ERR={brak_klucza:'brak klucza Stooq w ustawieniach Vercela',limit_dzienny:'wyczerpany dzienny limit Stooq',zla_odpowiedz:'Stooq odrzucił zapytanie (zły symbol albo wymagany klucz API)',brak_notowan:'brak notowań dla symbolu',kurs_waluty:'nie pobrano kursu waluty',blad_zrodla:'błąd źródła cen'};
+  function errText(c){ return ERR[c]||c; }
+  function getJson(url){
+    return fetch(url).then(function(r){
+      return r.json().catch(function(){return {};}).then(function(d){ if(!r.ok) throw new Error(d.error||String(r.status)); return d; });
+    });
+  }
   $('refresh').addEventListener('click',function(){
-    var m=$('refresh-msg'), ids=[];
-    state.positions.forEach(function(p){ if(p.cls==='Krypto'&&p.coin&&ids.indexOf(p.coin)<0) ids.push(p.coin); });
-    if(!ids.length){m.textContent='Dodaj identyfikator CoinGecko przy pozycjach krypto (np. bitcoin).'; return;}
+    var m=$('refresh-msg'), coins=[], pairs=[];
+    state.positions.forEach(function(p){
+      if(p.cls==='Krypto'&&p.coin&&coins.indexOf(p.coin)<0) coins.push(p.coin);
+      if((p.cls==='Akcje'||p.cls==='ETF')&&p.sym){ var k=p.sym+':'+(p.ccy||'PLN'); if(pairs.indexOf(k)<0) pairs.push(k); }
+    });
+    if(!coins.length&&!pairs.length){m.textContent='Dodaj identyfikator (krypto) albo symbol (akcje, ETF) przy pozycjach.'; return;}
     m.textContent='Pobieram…';
-    fetch('/api/prices?ids='+encodeURIComponent(ids.join(',')))
-      .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function(data){
-        var n=0;
-        state.positions.forEach(function(p){ var q=p.coin&&data[p.coin]; if(q&&typeof q.pln==='number'){p.cur=q.pln;n++;} });
-        save(); renderAll(); m.textContent='Zaktualizowano cen: '+n+'.';
-      })
-      .catch(function(){ m.textContent='Nie udało się pobrać cen. Spróbuj za chwilę.'; });
+    var jobs=[
+      coins.length?getJson('/api/prices?ids='+encodeURIComponent(coins.join(','))).then(function(d){return {kind:'c',d:d};}).catch(function(e){return {kind:'c',err:e.message};}):Promise.resolve(null),
+      pairs.length?getJson('/api/stocks?symbols='+encodeURIComponent(pairs.join(','))).then(function(d){return {kind:'s',d:d};}).catch(function(e){return {kind:'s',err:e.message};}):Promise.resolve(null)
+    ];
+    Promise.all(jobs).then(function(res){
+      var n=0, problems=[];
+      res.forEach(function(x){
+        if(!x) return;
+        if(x.err){ problems.push((x.kind==='c'?'krypto: ':'akcje/ETF: ')+errText(x.err)); return; }
+        if(x.kind==='c'){
+          state.positions.forEach(function(p){ var q=p.coin&&x.d[p.coin]; if(q&&typeof q.pln==='number'){p.cur=q.pln;n++;} });
+        } else {
+          var pr=x.d.prices||{}, er=x.d.errors||{};
+          state.positions.forEach(function(p){
+            if(!p.sym) return;
+            var k=p.sym+':'+(p.ccy||'PLN');
+            if(pr[k]&&typeof pr[k].pln==='number'){p.cur=pr[k].pln;n++;}
+            else if(er[k]){problems.push(p.sym+': '+errText(er[k]));}
+          });
+        }
+      });
+      save(); renderAll();
+      m.textContent='Zaktualizowano cen: '+n+(problems.length?'. Problemy: '+problems.join('; '):'.');
+    });
   });
 
   renderAll();
